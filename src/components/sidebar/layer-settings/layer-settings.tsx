@@ -1,5 +1,4 @@
 import {
-  clone,
   DEFAULT_IMAGE_LAYER,
   DEFAULT_SIMPLE_LAYER,
   DEFAULT_TRAIL,
@@ -36,7 +35,26 @@ import { SnowflakeGustInDuration } from "./gust-settings/in-duration";
 import { SnowflakeGustOutDelay } from "./gust-settings/out-delay";
 import { SnowflakeGustOutDuration } from "./gust-settings/out-duration";
 import { Text } from "../../text/text";
-import { cache, ChangeEvent, useEffect, useState } from "react";
+import { ChangeEvent, useState } from "react";
+import { nanoid } from "@reduxjs/toolkit";
+import {
+  Announcements,
+  CollisionDetection,
+  DndContext,
+  DragEndEvent,
+  KeyboardCoordinateGetter,
+  KeyboardSensor,
+  PointerSensor,
+  pointerWithin,
+  UniqueIdentifier,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 
 import "./layer-settings.css";
 import {
@@ -47,8 +65,7 @@ import {
   resetLayers,
   resetUserConfig,
   setUserConfig,
-  moveLayerDown,
-  moveLayerUp,
+  setLayers,
   setLayerRotation,
   setLayerImage,
   setTrail,
@@ -70,18 +87,37 @@ import { SnowflakeSize } from "./size/size";
 import { SnowflakeOpacity } from "./opacity/opacity";
 
 type LayerSettingsProps = {
-  layers?: Types.DeepPartial<Types.ConfigLayer>[];
+  layers: Types.ConfigLayer[];
   advancedSettings: boolean;
   preset?: PresetVariation;
 };
 
-export let cachedLayerTitles: null | string[] = null;
-
-function layerName(layers: any, index: number) {
-  return layers?.[index].mode === "simple"
-                    ? `Simple layer ${index + 1}`
-                    : `Image layer ${index + 1}`
+function layerName(layer: Types.ConfigLayer, index: number) {
+  return layer.mode === "simple"
+    ? `Simple layer ${index + 1}`
+    : `Image layer ${index + 1}`;
 }
+
+function createRow(layer: Types.ConfigLayer, index: number) {
+  return { id: nanoid(), mode: layer.mode, title: layerName(layer, index) };
+}
+
+const detectLayer: CollisionDetection = (args) => {
+  if (args.pointerCoordinates) return pointerWithin(args);
+
+  // Match the leading edge of the keyboard move. An expanded layer's
+  // center can be several rows away from the intended destination.
+  const { collisionRect, active, droppableRects } = args;
+  const start = droppableRects.get(active.id);
+  const down = start && collisionRect.top > start.top;
+  return pointerWithin({
+    ...args,
+    pointerCoordinates: {
+      x: collisionRect.left + 1,
+      y: down ? collisionRect.bottom - 1 : collisionRect.top + 1,
+    },
+  });
+};
 
 export const LayerSettings = ({
   layers,
@@ -90,20 +126,71 @@ export const LayerSettings = ({
 }: LayerSettingsProps) => {
   const dispatch = useDispatch();
 
-  const layerTitles = layers?.map((x, i) => {
-    return x.mode === "simple"
-      ? `Simple layer ${i + 1}`
-      : `Image layer ${i + 1}`;
-  });
-  const [titles, setTitles] = useState(layerTitles);
+  // Keep sortable IDs and titles out of the exported snowfall config.
+  const [rows, setRows] = useState(() => layers.map(createRow));
+  const indexOf = (id: UniqueIdentifier) => rows.findIndex((row) => row.id === id);
 
-  // Sync titles with layerTitles when layers change
-  useEffect(() => {
-    if (cachedLayerTitles) {
-      setTitles(layerTitles);
-      cachedLayerTitles = layerTitles ?? null;
-    }
-  }, [layers]);
+  // Step through the list by index even when neighboring rows differ in height.
+  const keyboardCoordinates: KeyboardCoordinateGetter = (event, { active, context }) => {
+    if (event.code !== "ArrowUp" && event.code !== "ArrowDown") return;
+    event.preventDefault();
+
+    const { over, collisionRect, droppableRects } = context;
+    const current = indexOf(over?.id ?? active);
+    const next = current + (event.code === "ArrowDown" ? 1 : -1);
+    if (!rows[next] || !collisionRect) return;
+
+    const target = droppableRects.get(rows[next].id);
+    if (!target) return;
+    return {
+      x: target.left,
+      y: next > indexOf(active) ? target.bottom - collisionRect.height : target.top,
+    };
+  };
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: keyboardCoordinates,
+      scrollBehavior: "auto",
+    }),
+  );
+
+  // A preset can replace layers on startup. Appending a layer should keep
+  // the existing rows, including their custom names and expanded state.
+  if (
+    rows.length !== layers.length ||
+    rows.some((row, i) => row.mode !== layers[i].mode)
+  ) {
+    setRows(layers.map((layer, i) =>
+      rows[i]?.mode === layer.mode ? rows[i] : createRow(layer, i),
+    ));
+    return null;
+  }
+
+  function rename(index: number, title: string) {
+    setRows(rows.toSpliced(index, 1, { ...rows[index], title }));
+  }
+
+  function move(from: number, to: number) {
+    if (from === to || !rows[from] || !rows[to]) return;
+
+    setRows(arrayMove(rows, from, to));
+    dispatch(setLayers(arrayMove(layers, from, to)));
+  }
+
+  const position = (id: UniqueIdentifier) => `position ${indexOf(id) + 1} of ${rows.length}`;
+
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => `Picked up layer at ${position(active.id)}.`,
+    onDragOver: ({ over }) => over ? `Moving to ${position(over.id)}.` : "Outside the list.",
+    onDragEnd: ({ over }) => over ? `Dropped at ${position(over.id)}.` : "Move cancelled.",
+    onDragCancel: () => "Move cancelled.",
+  };
+
+  function handleDragEnd({ active, over }: DragEndEvent) {
+    if (over) move(indexOf(active.id), indexOf(over.id));
+  }
 
   return (
     <>
@@ -114,14 +201,7 @@ export const LayerSettings = ({
           <Button
             kind="normal_fat"
             tooltip="New simple layer"
-            onClick={() => {
-              dispatch(addLayer(DEFAULT_SIMPLE_LAYER));
-              setTitles((titles) => {
-                titles = titles || [];
-                const name = `Simple layer ${titles.length + 1}`;
-                return [...titles, name];
-              });
-            }}
+            onClick={() => dispatch(addLayer(DEFAULT_SIMPLE_LAYER))}
           >
             New <FontAwesomeIcon icon={faCircle} />
           </Button>
@@ -129,14 +209,7 @@ export const LayerSettings = ({
           <Button
             kind="normal_fat"
             tooltip="New image layer"
-            onClick={() => {
-              dispatch(addLayer(DEFAULT_IMAGE_LAYER));
-              setTitles((titles) => {
-                titles = titles || [];
-                const name = `Image layer ${titles.length + 1}`;
-                return [...titles, name];
-              });
-            }}
+            onClick={() => dispatch(addLayer(DEFAULT_IMAGE_LAYER))}
           >
             New <FontAwesomeIcon icon={faImage} />
           </Button>
@@ -164,8 +237,7 @@ export const LayerSettings = ({
                 dispatch(resetEditorSettings());
               }
 
-              cachedLayerTitles = null;
-              setTitles(layerTitles);
+              setRows([]);
             }}
           >
             <FontAwesomeIcon icon={faUndo} />
@@ -183,93 +255,47 @@ export const LayerSettings = ({
         </div>
       </div>
 
-      {layers?.length === 0 && (
+      {layers.length === 0 && (
         <div className="empty-layers">
           <p>No layers yet.</p>
           <p>Add one to get started!</p>
         </div>
       )}
 
-      {layers
-        ?.map((x, i) => {
-          const result: Types.ConfigLayer & { id: number } = clone(x);
-          result.id = i;
-          return result;
-        })
-        ?.map((layer, index) => (
-          <>
+      <DndContext
+        accessibility={{ announcements }}
+        sensors={sensors}
+        collisionDetection={detectLayer}
+        onDragEnd={handleDragEnd}
+      >
+        <SortableContext items={rows} strategy={verticalListSortingStrategy}>
+          {layers.map((layer, index) => (
             <Layer
+              key={rows[index].id}
+              sortableId={rows[index].id}
               colour="grey-2"
-              id={index}
+              index={index}
               size={layers.length - 1}
-              key={index}
-              name={
-                titles
-                  ? titles[index]
-                  : layerName(layers, index)
-              }
+              name={rows[index].title}
               mode={layer.mode}
               remove={() => {
+                setRows(rows.toSpliced(index, 1));
                 dispatch(removeLayer(index));
               }}
-              duplicate={() => {
-                dispatch(duplicateLayer(index));
-              }}
+              duplicate={() => dispatch(duplicateLayer(index))}
               reset={() => {
                 dispatch(resetLayer(index));
-                setTitles((prev) =>
-                  prev && prev.length
-                    ? prev.toSpliced(index, 1, layerName(layers, index))
-                    : prev,
-                );
+                rename(index, layerName(layer, index));
               }}
-              layerUp={() => {
-                dispatch(moveLayerUp({ index }));
-                setTitles((prevTitles) => {
-                  prevTitles = prevTitles || [];
-                  const newTitles = [...prevTitles];
-                  [newTitles[index], newTitles[index - 1]] = [
-                    newTitles[index - 1],
-                    newTitles[index],
-                  ];
-                  return newTitles;
-                });
-              }}
-              layerDown={() => {
-                dispatch(moveLayerDown({ index }));
-                setTitles((prevTitles) => {
-                  prevTitles = prevTitles || [];
-                  const newTitles = [...prevTitles];
-                  [newTitles[index], newTitles[index + 1]] = [
-                    newTitles[index + 1],
-                    newTitles[index],
-                  ];
-                  return newTitles;
-                });
-              }}
+              layerUp={() => move(index, index - 1)}
+              layerDown={() => move(index, index + 1)}
             >
               <ControlGroup>
                 <Control
                   name="Title"
-                  onChange={(event) => {
-                    setTitles((titles) => {
-                      const newTitles = [...(titles || [])];
-                      newTitles[index] = event.target.value;
-                      return newTitles;
-                    });
-                  }}
-                  reset={() => {
-                    setTitles((titles) => {
-                      const newTitles = [...(titles || [])];
-                      newTitles[index] = layerName(layers, index);
-                      return newTitles;
-                    });
-                  }}
-                  value={
-                    titles
-                      ? titles[index]
-                      : layerName(layers, index)
-                  }
+                  onChange={(event) => rename(index, event.target.value)}
+                  reset={() => rename(index, layerName(layer, index))}
+                  value={rows[index].title}
                 >
                   <Text />
                 </Control>
@@ -435,8 +461,9 @@ export const LayerSettings = ({
                 </Group>
               </Group>
             </Layer>
-          </>
-        ))}
+          ))}
+        </SortableContext>
+      </DndContext>
     </>
   );
 };

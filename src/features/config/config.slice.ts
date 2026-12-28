@@ -574,26 +574,6 @@ const configSlice = createSlice({
       }
     },
 
-    moveLayerUp: (state, action: PayloadAction<{ index: number }>) => {
-      const { index } = action.payload;
-      if (state.layers && index > 0 && index < state.layers.length) {
-        // Swap the layer at currentIndex with the one at currentIndex - 1
-        const temp = state.layers[index];
-        state.layers[index] = state.layers[index - 1];
-        state.layers[index - 1] = temp;
-      }
-    },
-
-    moveLayerDown: (state, action: PayloadAction<{ index: number }>) => {
-      const { index } = action.payload;
-      if (state.layers && index >= 0 && index < state.layers.length - 1) {
-        // Swap the layer at currentIndex with the one at currentIndex + 1
-        const temp = state.layers[index];
-        state.layers[index] = state.layers[index + 1];
-        state.layers[index + 1] = temp;
-      }
-    },
-
     setLayerRotation: (
       state,
       action: PayloadAction<{ index: number; rotate: boolean }>,
@@ -659,8 +639,7 @@ export const {
   setSwayAmplitude,
   setSwayFrequency,
   setWindAngle,
-  moveLayerUp,
-  moveLayerDown,
+  setLayers,
   setLayerRotation,
   setLayerScroll,
   setLayerImage,
