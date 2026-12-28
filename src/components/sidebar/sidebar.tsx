@@ -6,14 +6,14 @@ import { GeneralSettings } from "./general-settings/general-settings";
 import { useDispatch } from "react-redux";
 import { LayerSettings } from "./layer-settings/layer-settings";
 import copyToClipboard from "copy-to-clipboard";
-import { resetUserConfig } from "../../features/config/config.slice";
+import { EditorCompleteUserConfig, resetUserConfig } from "../../features/config/config.slice";
 import { EditorState } from "../../features/editor-settings/editor-settings.slice";
 import { EditorSettings } from "./editor-settings/editor-settings";
 import { Footer } from "./footer/footer";
 import { ScheduleSettings } from "./schedule-settings/schedule-settings";
 
 type SidebarProps = {
-  config: Types.UserConfig;
+  config: EditorCompleteUserConfig;
   editorConfig: EditorState;
   difference: Types.UserConfig;
 };
@@ -46,6 +46,7 @@ export const Sidebar = ({
             </div>
 
             <LayerSettings
+              key={editorConfig.preset}
               advancedSettings={editorConfig.advancedSettings}
               preset={editorConfig.preset}
               layers={config.layers}
